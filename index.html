@@ -63,7 +63,7 @@ async function api(path,opt={}){
   const r=await fetch('https://api.spotify.com/v1'+path,{...opt,headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'}});
   if(r.status===204) return {};
   const txt=await r.text(); let j={}; try{j=JSON.parse(txt)}catch(e){}
-  if(!r.ok){const e=new Error(j.error?.message||('Fout '+r.status)); e.status=r.status; e.reason=j.error?.reason; throw e;}
+  if(!r.ok){const e=new Error('['+r.status+' '+path.split('?')[0]+'] '+(j.error?.message||txt.slice(0,150)||'geen details')); e.status=r.status; e.reason=j.error?.reason; throw e;}
   return j;
 }
 
