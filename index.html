@@ -1,0 +1,163 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#b3122e">
+<title>Foute Kerst Hitster</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;font-family:-apple-system,system-ui,Segoe UI,Roboto,sans-serif;background:#7a0b1f;color:#fff;min-height:100vh;min-height:100dvh;display:flex;flex-direction:column}
+main{flex:1;display:flex;flex-direction:column;align-items:center;justify-content:center;padding:20px;gap:16px;text-align:center}
+h1{margin:0;font-size:26px}
+p{margin:0;line-height:1.45;max-width:420px}
+small,.hint{opacity:.8;font-size:14px}
+button,input{font:inherit;border-radius:14px;border:0;padding:14px 20px}
+button{background:#fff;color:#7a0b1f;font-weight:700;font-size:18px;min-width:220px}
+button.ghost{background:rgba(255,255,255,.18);color:#fff}
+input{width:100%;max-width:420px;color:#222}
+.hidden{display:none!important}
+#video{width:min(88vw,420px);aspect-ratio:1;object-fit:cover;border-radius:20px;background:#000;border:4px solid #fff}
+.card{background:#fff;color:#222;border-radius:18px;padding:18px 22px;max-width:420px;width:100%}
+.card b{display:block;font-size:22px}
+code{background:rgba(0,0,0,.25);padding:2px 6px;border-radius:6px;word-break:break-all;font-size:13px}
+.eq{font-size:64px}
+.err{background:#fff;color:#b3122e;padding:10px 14px;border-radius:12px;max-width:420px}
+</style>
+</head>
+<body>
+<main id="m"></main>
+<script src="https://cdn.jsdelivr.net/npm/jsqr@1.4.0/dist/jsQR.js"></script>
+<script>
+const $m=document.getElementById('m');
+const REDIRECT=location.origin+location.pathname;
+const SCOPE='user-modify-playback-state user-read-playback-state';
+const LS=k=>localStorage.getItem(k), SS=(k,v)=>v==null?localStorage.removeItem(k):localStorage.setItem(k,v);
+let stream=null, scanning=false, current=null;
+
+function view(html){ $m.innerHTML=html; }
+function err(msg){ const e=document.createElement('div'); e.className='err'; e.textContent=msg; $m.prepend(e); }
+
+/* ---------- Spotify auth (PKCE) ---------- */
+const b64u=b=>btoa(String.fromCharCode(...new Uint8Array(b))).replace(/\+/g,'-').replace(/\//g,'_').replace(/=+$/,'');
+async function login(){
+  const verifier=b64u(crypto.getRandomValues(new Uint8Array(48)));
+  const challenge=b64u(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(verifier)));
+  SS('verifier',verifier);
+  const p=new URLSearchParams({client_id:LS('cid'),response_type:'code',redirect_uri:REDIRECT,scope:SCOPE,code_challenge_method:'S256',code_challenge:challenge});
+  location.href='https://accounts.spotify.com/authorize?'+p;
+}
+async function tokenReq(body){
+  const r=await fetch('https://accounts.spotify.com/api/token',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({client_id:LS('cid'),...body})});
+  const j=await r.json(); if(!r.ok) throw new Error(j.error_description||j.error||'Inloggen mislukt');
+  SS('access',j.access_token); SS('exp',Date.now()+(j.expires_in-60)*1000); if(j.refresh_token) SS('refresh',j.refresh_token);
+}
+async function token(){
+  if(LS('access')&&Date.now()<+LS('exp')) return LS('access');
+  if(!LS('refresh')) throw new Error('Niet ingelogd');
+  await tokenReq({grant_type:'refresh_token',refresh_token:LS('refresh')});
+  return LS('access');
+}
+async function api(path,opt={}){
+  const t=await token();
+  const r=await fetch('https://api.spotify.com/v1'+path,{...opt,headers:{Authorization:'Bearer '+t,'Content-Type':'application/json'}});
+  if(r.status===204) return {};
+  const txt=await r.text(); let j={}; try{j=JSON.parse(txt)}catch(e){}
+  if(!r.ok){const e=new Error(j.error?.message||('Fout '+r.status)); e.status=r.status; e.reason=j.error?.reason; throw e;}
+  return j;
+}
+
+/* ---------- screens ---------- */
+function setup(){
+  view(`<div class="eq">🎄</div><h1>Foute Kerst Hitster</h1>
+  <p>Eenmalig instellen. Maak op <b>developer.spotify.com/dashboard</b> een gratis app en zet bij <i>Redirect URIs</i> precies dit adres:</p>
+  <p><code id="ru">${REDIRECT}</code></p>
+  <p class="hint">Kopieer daarna de <b>Client ID</b> van die app hieronder.</p>
+  <input id="cid" placeholder="Client ID" autocapitalize="off" autocorrect="off" value="${LS('cid')||''}">
+  <button id="go">Inloggen met Spotify</button>
+  <small>Je hebt Spotify Premium nodig.</small>`);
+  document.getElementById('go').onclick=()=>{const v=document.getElementById('cid').value.trim(); if(!v) return; SS('cid',v); login();};
+}
+function ready(){
+  view(`<div class="eq">🎄</div><h1>Klaar om te spelen</h1>
+  <p>Open eerst de <b>Spotify-app</b> op deze telefoon en laat even iets afspelen en pauzeren, zodat Spotify weet waar hij moet spelen. Kom daarna terug en scan een kaartje.</p>
+  <button id="scan">Scan kaartje</button>
+  <button class="ghost" id="reset">Uitloggen</button>`);
+  document.getElementById('scan').onclick=startScan;
+  document.getElementById('reset').onclick=()=>{['access','refresh','exp'].forEach(k=>SS(k)); setup();};
+}
+async function startScan(){
+  current=null;
+  view(`<h1>Scan een kaartje</h1><video id="video" playsinline muted></video><small>Houd de QR-code in beeld</small><button class="ghost" id="back">Terug</button>`);
+  document.getElementById('back').onclick=()=>{stop();ready();};
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({video:{facingMode:'environment'},audio:false});
+  }catch(e){ stop(); ready(); err('Geen toegang tot de camera. Sta de camera toe in de browser.'); return; }
+  const v=document.getElementById('video'); v.srcObject=stream; await v.play();
+  scanning=true; const c=document.createElement('canvas'), x=c.getContext('2d',{willReadFrequently:true});
+  const tick=()=>{
+    if(!scanning) return;
+    if(v.videoWidth){ c.width=v.videoWidth; c.height=v.videoHeight; x.drawImage(v,0,0);
+      const d=x.getImageData(0,0,c.width,c.height), q=jsQR(d.data,d.width,d.height);
+      if(q&&q.data){ const text=q.data; scanning=false; stop(); handle(text); return; } }
+    requestAnimationFrame(tick);
+  };
+  tick();
+}
+function stop(){ scanning=false; if(stream){stream.getTracks().forEach(t=>t.stop());stream=null;} }
+
+async function handle(text){
+  const m=text.match(/open\.spotify\.com\/search\/([^?#]+)/);
+  if(!m){ ready(); err('Dit is geen kaartje uit deze set.'); return; }
+  const query=decodeURIComponent(m[1]);
+  view(`<div class="eq">🎵</div><p>Even zoeken...</p>`);
+  try{
+    const s=await api('/search?type=track&limit=5&q='+encodeURIComponent(query));
+    const t=s.tracks?.items?.[0];
+    if(!t) throw new Error('Nummer niet gevonden: '+query);
+    current={uri:t.uri,name:t.name,artists:t.artists.map(a=>a.name).join(', '),query};
+    await play(t.uri);
+    playing();
+  }catch(e){ ready(); err(e.message||'Er ging iets mis'); }
+}
+async function play(uri){
+  const body=JSON.stringify({uris:[uri],position_ms:0});
+  try{ await api('/me/player/play',{method:'PUT',body}); }
+  catch(e){
+    if(e.status===404||e.reason==='NO_ACTIVE_DEVICE'){
+      const d=(await api('/me/player/devices')).devices||[];
+      if(!d.length) throw new Error('Geen Spotify-apparaat gevonden. Open de Spotify-app, speel iets af en probeer opnieuw.');
+      const dev=d.find(x=>x.type==='Smartphone')||d[0];
+      await api('/me/player/play?device_id='+dev.id,{method:'PUT',body});
+    } else if(e.status===403){ throw new Error('Afspelen mislukt. Je hebt Spotify Premium nodig.'); }
+    else throw e;
+  }
+}
+function playing(revealed=false){
+  view(`<div class="eq">🎶</div><h1>Raad het jaar!</h1>
+  <div class="card ${revealed?'':'hidden'}" id="rv"><b>${esc(current.artists)}</b>${esc(current.name)}</div>
+  <button id="reveal" class="${revealed?'hidden':''}">Onthul</button>
+  <button class="ghost" id="pp">Pauze</button>
+  <button id="next">Volgende kaartje</button>`);
+  document.getElementById('reveal').onclick=()=>{document.getElementById('rv').classList.remove('hidden');document.getElementById('reveal').classList.add('hidden');};
+  let paused=false; const pp=document.getElementById('pp');
+  pp.onclick=async()=>{try{ if(paused){await api('/me/player/play',{method:'PUT'});pp.textContent='Pauze';}else{await api('/me/player/pause',{method:'PUT'});pp.textContent='Verder';} paused=!paused;}catch(e){err(e.message)}};
+  document.getElementById('next').onclick=async()=>{try{await api('/me/player/pause',{method:'PUT'})}catch(e){} startScan();};
+}
+const esc=s=>String(s).replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+
+/* ---------- start ---------- */
+(async()=>{
+  const p=new URLSearchParams(location.search);
+  if(p.get('code')){
+    history.replaceState({},'',REDIRECT);
+    try{ await tokenReq({grant_type:'authorization_code',code:p.get('code'),redirect_uri:REDIRECT,code_verifier:LS('verifier')}); ready(); }
+    catch(e){ setup(); err(e.message); }
+    return;
+  }
+  if(p.get('error')){ history.replaceState({},'',REDIRECT); setup(); err('Inloggen geannuleerd of geweigerd.'); return; }
+  if(LS('refresh')||LS('access')) ready(); else setup();
+})();
+</script>
+</body>
+</html>
